@@ -29,6 +29,7 @@ meme-cleaner/
 ├── cleaner.py          # 跨平台主程式（全機 MediaStore 掃描、自動 ADB、多進程 OCR、同步刪除）
 ├── keywords.txt        # 獨立關鍵字庫（日常問候、佛語、中港台節日、英文祝福）
 ├── requirements.txt    # Python 依賴清單
+├── LICENSE             # MIT 授權條款
 ├── .gitignore          # Git 忽略清單
 └── README.md           # 專案說明文件
 ```
