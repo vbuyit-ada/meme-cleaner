@@ -13,6 +13,16 @@ def completed(returncode=0, stdout="", stderr=""):
 
 
 class CleanerTests(unittest.TestCase):
+    def test_progress_bar_shows_fraction_and_completion(self):
+        self.assertEqual(
+            cleaner.format_progress("Pull", 1, 4),
+            "Pull [######------------------] 1/4  25%",
+        )
+        self.assertEqual(
+            cleaner.format_progress("OCR", 4, 4),
+            "OCR [########################] 4/4 100%",
+        )
+
     def test_gallery_paths_use_posix_semantics_and_selected_device(self):
         phone_path = "/storage/emulated/0/Pictures/Camera Roll/image.JPG"
         with patch.object(

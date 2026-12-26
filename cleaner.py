@@ -225,6 +225,21 @@ def shell_quote(value: str) -> str:
     return "'" + value.replace("'", "'\\''") + "'"
 
 
+def format_progress(label: str, current: int, total: int, width: int = 24) -> str:
+    if total <= 0 or not 0 <= current <= total:
+        raise ValueError("Progress values must satisfy 0 <= current <= total and total > 0.")
+    filled = width * current // total
+    percent = current * 100 // total
+    count_width = len(str(total))
+    bar = "#" * filled + "-" * (width - filled)
+    return f"{label} [{bar}] {current:>{count_width}}/{total} {percent:3}%"
+
+
+def show_progress(label: str, current: int, total: int):
+    sys.stdout.write(f"\r\x1b[2K{format_progress(label, current, total)}")
+    sys.stdout.flush()
+
+
 def delete_phone_image(adb: str, device_id: str, phone_path: str) -> tuple[bool, str | None]:
     if not phone_path.startswith("/"):
         return False, f"拒絕刪除非絕對 Android 路徑：{phone_path}"
@@ -312,8 +327,8 @@ def main():
             res = run_adb(adb, ["pull", p_path, str(local_file)], device_id=device_id)
             if res.returncode == 0 and local_file.exists():
                 file_origin_map[unique_name] = p_path
-            if idx % 250 == 0 or idx == total:
-                print(f"  --- 拉取進度：{idx} / {total} ---")
+            show_progress("[2/4] Pull", idx, total)
+        print()
 
         pulled_files = list(pull_dir.iterdir())
         print(f"[✓] 成功拉取 {len(pulled_files)} 張圖片，啟動多核心本地 OCR 掃描...")
@@ -329,11 +344,13 @@ def main():
                     shutil.move(str(fpath), str(review_dir / fpath.name))
                     matched += 1
                     orig_name = fpath.name.split("__", 1)[-1]
+                    sys.stdout.write("\r\x1b[2K")
                     print(f"  [命中 {matched}] {orig_name} -> {preview}...")
                 if error:
                     ocr_errors.append((fpath.name, error))
-                if idx % 200 == 0 or idx == len(pulled_files):
-                    print(f"  --- 掃描進度：{idx} / {len(pulled_files)} ---")
+                show_progress("[OCR]", idx, len(pulled_files))
+        if pulled_files:
+            print()
 
         if ocr_errors:
             print(f"\n[!] {len(ocr_errors)} 張圖片 OCR 失敗，未納入命中結果。前 5 筆錯誤：")
