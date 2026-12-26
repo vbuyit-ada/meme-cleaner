@@ -13,6 +13,13 @@ def completed(returncode=0, stdout="", stderr=""):
 
 
 class CleanerTests(unittest.TestCase):
+    def test_ocr_worker_count_uses_half_cpus_with_a_four_worker_cap(self):
+        self.assertEqual(cleaner.get_ocr_worker_count(1), 1)
+        self.assertEqual(cleaner.get_ocr_worker_count(2), 1)
+        self.assertEqual(cleaner.get_ocr_worker_count(4), 2)
+        self.assertEqual(cleaner.get_ocr_worker_count(8), 4)
+        self.assertEqual(cleaner.get_ocr_worker_count(16), 4)
+
     def test_elapsed_time_formats_hours_minutes_and_seconds(self):
         self.assertEqual(cleaner.format_elapsed_time(0), "00:00:00")
         self.assertEqual(cleaner.format_elapsed_time(3661.9), "01:01:01")

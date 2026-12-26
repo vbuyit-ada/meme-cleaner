@@ -57,6 +57,7 @@ EXCLUDE_PATH_KEYWORDS = [
 ]
 
 IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.webp'}
+MAX_OCR_WORKERS = 4
 # ===========================================
 
 
@@ -237,6 +238,11 @@ def init_worker(keywords: list[str]):
     _keywords_cache = keywords
 
 
+def get_ocr_worker_count(cpu_count: int | None = None) -> int:
+    available_cpus = cpu_count if cpu_count is not None else (os.cpu_count() or 1)
+    return max(1, min(MAX_OCR_WORKERS, available_cpus // 2))
+
+
 def scan_single_image(fpath: Path) -> tuple[Path, bool, str, str | None]:
     try:
         result, _ = _ocr_engine(str(fpath))
@@ -411,11 +417,11 @@ def run_application():
         print()
 
         pulled_files = list(pull_dir.iterdir())
-        print(f"[✓] 成功拉取 {len(pulled_files)} 張圖片，啟動多核心本地 OCR 掃描...")
+        workers = get_ocr_worker_count()
+        print(f"[✓] 成功拉取 {len(pulled_files)} 張圖片，啟動 {workers} 個本地 OCR 工作程序...")
 
         matched = 0
         ocr_errors: list[tuple[str, str]] = []
-        workers = max(1, (os.cpu_count() or 4) - 1)
         with ProcessPoolExecutor(max_workers=workers, initializer=init_worker, initargs=(keywords,)) as executor:
             futures = {executor.submit(scan_single_image, img): img for img in pulled_files}
             for idx, future in enumerate(as_completed(futures), 1):
