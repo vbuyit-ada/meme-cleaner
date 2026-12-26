@@ -23,7 +23,7 @@ A **100% local, offline, cross-platform** (Windows / macOS / Linux) automation t
 ## 📁 專案結構 (Project Structure)
 
 ```text
-YOUR_REPO_NAME/
+meme-cleaner/
 ├── run.bat             # Windows 一鍵啟動批次檔
 ├── run.sh              # macOS / Linux 一鍵啟動腳本
 ├── cleaner.py          # 跨平台主程式（全機 MediaStore 掃描、自動 ADB、多進程 OCR、同步刪除）
@@ -44,8 +44,8 @@ YOUR_REPO_NAME/
 
 ### 2. 下載專案 (Clone Repository)
 ```bash
-git clone https://github.com/YOUR_USERNAME/YOUR_REPO_NAME.git
-cd YOUR_REPO_NAME
+git clone https://github.com/vbuyit-ada/meme-cleaner.git
+cd meme-cleaner
 ```
 
 ### 3. 一鍵啟動 (Run)
