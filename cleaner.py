@@ -7,7 +7,7 @@ import tempfile
 import urllib.request
 import zipfile
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from rapidocr_onnxruntime import RapidOCR
 
 # ================= 系統配置 =================
@@ -110,9 +110,17 @@ def ensure_adb() -> str:
             zip_path.unlink()
 
 
-def run_adb(adb: str, args: list[str], input_text: str | None = None) -> subprocess.CompletedProcess:
+def run_adb(
+    adb: str,
+    args: list[str],
+    input_text: str | None = None,
+    device_id: str | None = None,
+) -> subprocess.CompletedProcess:
+    command = [adb]
+    if device_id:
+        command.extend(["-s", device_id])
     return subprocess.run(
-        [adb] + args,
+        command + args,
         input=input_text,
         capture_output=True,
         text=True,
@@ -124,7 +132,11 @@ def run_adb(adb: str, args: list[str], input_text: str | None = None) -> subproc
 def check_device(adb: str) -> str:
     run_adb(adb, ["start-server"])
     res = run_adb(adb, ["devices"])
-    devices = [line.split("\t")[0] for line in res.stdout.splitlines() if "\tdevice" in line]
+    devices = [
+        parts[0]
+        for line in res.stdout.splitlines()
+        if len(parts := line.split()) >= 2 and parts[1] == "device"
+    ]
     if not devices:
         raise RuntimeError(
             "未偵測到已連線的 Android 手機！\n"
@@ -133,16 +145,26 @@ def check_device(adb: str) -> str:
             "  2. 手機「開發人員選項 > USB 偵錯」已開啟\n"
             "  3. 手機螢幕上已點擊「允許 USB 偵錯」"
         )
-    return devices[0]
+    if len(devices) == 1:
+        return devices[0]
+
+    print("偵測到多台 Android 裝置：")
+    for device in devices:
+        print(f"  - {device}")
+    while True:
+        selected = input("請輸入要清理的裝置序號：").strip()
+        if selected in devices:
+            return selected
+        print("序號不在清單中，請重新輸入。")
 
 
-def get_all_gallery_images(adb: str, exclude_camera: bool = True) -> list[str]:
+def get_all_gallery_images(adb: str, device_id: str, exclude_camera: bool = True) -> list[str]:
     """透過 Android MediaStore 資料庫取得全手機所有相簿圖片的真實路徑。"""
     res = run_adb(adb, [
         "shell", "content", "query",
         "--uri", "content://media/external/images/media",
         "--projection", "_data"
-    ])
+    ], device_id=device_id)
 
     image_paths = []
     if res.returncode == 0 and "_data=" in res.stdout:
@@ -152,7 +174,7 @@ def get_all_gallery_images(adb: str, exclude_camera: bool = True) -> list[str]:
             path = line.split("_data=", 1)[1].strip()
             if not path:
                 continue
-            ext = Path(path).suffix.lower()
+            ext = PurePosixPath(path).suffix.lower()
             if ext not in IMAGE_EXTS:
                 continue
             if any(ex in path for ex in EXCLUDE_PATH_KEYWORDS):
@@ -167,10 +189,10 @@ def get_all_gallery_images(adb: str, exclude_camera: bool = True) -> list[str]:
         for base_dir in FALLBACK_DIRS:
             if exclude_camera and base_dir == "/sdcard/DCIM":
                 continue
-            find_res = run_adb(adb, ["shell", f'find "{base_dir}" -type f 2>/dev/null'])
+            find_res = run_adb(adb, ["shell", f'find "{base_dir}" -type f 2>/dev/null'], device_id=device_id)
             for line in find_res.stdout.splitlines():
                 path = line.strip()
-                if Path(path).suffix.lower() in IMAGE_EXTS and not any(ex in path for ex in EXCLUDE_PATH_KEYWORDS):
+                if PurePosixPath(path).suffix.lower() in IMAGE_EXTS and not any(ex in path for ex in EXCLUDE_PATH_KEYWORDS):
                     image_paths.append(path)
 
     return sorted(set(image_paths))
@@ -186,17 +208,48 @@ def init_worker(keywords: list[str]):
     _keywords_cache = keywords
 
 
-def scan_single_image(fpath: Path) -> tuple[Path, bool, str]:
+def scan_single_image(fpath: Path) -> tuple[Path, bool, str, str | None]:
     try:
         result, _ = _ocr_engine(str(fpath))
         if result:
             text = "".join(line[1].lower() for line in result)
             for kw in _keywords_cache:
                 if kw in text:
-                    return fpath, True, f"[{kw}] {text[:30]}"
-    except Exception:
-        pass
-    return fpath, False, ""
+                    return fpath, True, f"[{kw}] {text[:30]}", None
+    except Exception as exc:
+        return fpath, False, "", f"{type(exc).__name__}: {exc}"
+    return fpath, False, "", None
+
+
+def shell_quote(value: str) -> str:
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+def delete_phone_image(adb: str, device_id: str, phone_path: str) -> tuple[bool, str | None]:
+    if not phone_path.startswith("/"):
+        return False, f"拒絕刪除非絕對 Android 路徑：{phone_path}"
+
+    media_store_where = "_data='" + phone_path.replace("'", "''") + "'"
+    media_store_command = (
+        "content delete --uri "
+        + shell_quote("content://media/external/images/media")
+        + " --where "
+        + shell_quote(media_store_where)
+    )
+    media_store_res = run_adb(adb, ["shell", media_store_command], device_id=device_id)
+
+    remove_command = "rm -f " + shell_quote(phone_path)
+    remove_res = run_adb(adb, ["shell", remove_command], device_id=device_id)
+    if remove_res.returncode != 0:
+        error = remove_res.stderr.strip() or f"rm exited with status {remove_res.returncode}"
+        if media_store_res.returncode != 0:
+            error += "; MediaStore: " + (media_store_res.stderr.strip() or f"exit {media_store_res.returncode}")
+        return False, error
+
+    if media_store_res.returncode != 0:
+        error = media_store_res.stderr.strip() or f"content delete exited with status {media_store_res.returncode}"
+        return True, f"檔案已刪除，但 MediaStore 更新失敗：{error}"
+    return True, None
 
 
 def open_folder_gui(folder: Path):
@@ -227,7 +280,7 @@ def main():
     exclude_camera = (mode != "2")
 
     print("\n[1/4] 正在讀取手機 Gallery 媒體庫索引...")
-    phone_images = get_all_gallery_images(adb, exclude_camera=exclude_camera)
+    phone_images = get_all_gallery_images(adb, device_id, exclude_camera=exclude_camera)
     total = len(phone_images)
     if total == 0:
         print("未在手機相簿中找到符合條件的圖片，程式結束。")
@@ -235,7 +288,7 @@ def main():
 
     folder_counts: dict[str, int] = {}
     for p in phone_images:
-        parent = str(Path(p).parent)
+        parent = str(PurePosixPath(p).parent)
         folder_counts[parent] = folder_counts.get(parent, 0) + 1
 
     print(f"[✓] 共偵測到 {total} 張相簿圖片，分佈於 {len(folder_counts)} 個資料夾（顯示前 8 大）：")
@@ -253,10 +306,10 @@ def main():
     try:
         print(f"\n[2/4] 正在透過 ADB 將 {total} 張圖片拉取至本地暫存區（請勿拔除 USB）...")
         for idx, p_path in enumerate(phone_images, 1):
-            p_obj = Path(p_path)
+            p_obj = PurePosixPath(p_path)
             unique_name = f"{idx:05d}_{p_obj.parent.name}__{p_obj.name}"
             local_file = pull_dir / unique_name
-            res = run_adb(adb, ["pull", p_path, str(local_file)])
+            res = run_adb(adb, ["pull", p_path, str(local_file)], device_id=device_id)
             if res.returncode == 0 and local_file.exists():
                 file_origin_map[unique_name] = p_path
             if idx % 250 == 0 or idx == total:
@@ -266,18 +319,26 @@ def main():
         print(f"[✓] 成功拉取 {len(pulled_files)} 張圖片，啟動多核心本地 OCR 掃描...")
 
         matched = 0
+        ocr_errors: list[tuple[str, str]] = []
         workers = max(1, (os.cpu_count() or 4) - 1)
         with ProcessPoolExecutor(max_workers=workers, initializer=init_worker, initargs=(keywords,)) as executor:
             futures = {executor.submit(scan_single_image, img): img for img in pulled_files}
             for idx, future in enumerate(as_completed(futures), 1):
-                fpath, is_meme, preview = future.result()
+                fpath, is_meme, preview, error = future.result()
                 if is_meme:
                     shutil.move(str(fpath), str(review_dir / fpath.name))
                     matched += 1
                     orig_name = fpath.name.split("__", 1)[-1]
                     print(f"  [命中 {matched}] {orig_name} -> {preview}...")
+                if error:
+                    ocr_errors.append((fpath.name, error))
                 if idx % 200 == 0 or idx == len(pulled_files):
                     print(f"  --- 掃描進度：{idx} / {len(pulled_files)} ---")
+
+        if ocr_errors:
+            print(f"\n[!] {len(ocr_errors)} 張圖片 OCR 失敗，未納入命中結果。前 5 筆錯誤：")
+            for filename, error in ocr_errors[:5]:
+                print(f"    - {filename}: {error}")
 
         if matched == 0:
             print("\n未偵測到任何符合關鍵字的長輩圖！")
@@ -302,21 +363,20 @@ def main():
 
         print(f"\n[4/4] 正在透過 ADB 批量刪除手機上的 {len(to_delete_names)} 張長輩圖...")
         target_phone_paths = [file_origin_map[name] for name in to_delete_names if name in file_origin_map]
-        phone_paths_payload = "\n".join(target_phone_paths) + "\n"
+        deleted_count = 0
+        delete_errors = []
+        for phone_path in target_phone_paths:
+            deleted, error = delete_phone_image(adb, device_id, phone_path)
+            if deleted:
+                deleted_count += 1
+            if error:
+                delete_errors.append((phone_path, error))
 
-        del_res = run_adb(adb, ["shell", "tr '\n' '\0' | xargs -0 rm -f"], input_text=phone_paths_payload)
-        if del_res.returncode != 0:
-            print(f"[!] 批量刪除回傳警告：{del_res.stderr.strip()}")
-
-        affected_dirs = {str(Path(p).parent) for p in target_phone_paths}
-        for d in affected_dirs:
-            run_adb(adb, [
-                "shell", "am", "broadcast",
-                "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
-                "-d", f"file://{d}"
-            ])
-
-        print(f"[✓] 手機端清理完成！已移除 {len(target_phone_paths)} 張圖片。")
+        print(f"[✓] 手機端檔案已刪除 {deleted_count} / {len(target_phone_paths)} 張。")
+        if delete_errors:
+            print(f"[!] {len(delete_errors)} 張圖片刪除或媒體庫更新有問題：")
+            for phone_path, error in delete_errors[:10]:
+                print(f"    - {phone_path}: {error}")
 
     finally:
         print("\n[清理] 正在自動刪除電腦端所有本地暫存資料夾...")
