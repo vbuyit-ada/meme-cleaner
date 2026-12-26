@@ -4,6 +4,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 import zipfile
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -129,22 +130,34 @@ def run_adb(
     )
 
 
-def check_device(adb: str) -> str:
-    run_adb(adb, ["start-server"])
+def get_connected_devices(adb: str) -> list[str]:
     res = run_adb(adb, ["devices"])
-    devices = [
+    if res.returncode != 0:
+        error = res.stderr.strip() or f"adb devices exited with status {res.returncode}"
+        raise RuntimeError(f"無法列出 ADB 裝置：{error}")
+    return [
         parts[0]
         for line in res.stdout.splitlines()
         if len(parts := line.split()) >= 2 and parts[1] == "device"
     ]
-    if not devices:
-        raise RuntimeError(
-            "未偵測到已連線的 Android 手機！\n"
-            "請確認：\n"
-            "  1. 手機已透過 USB 傳輸線連接電腦\n"
-            "  2. 手機「開發人員選項 > USB 偵錯」已開啟\n"
-            "  3. 手機螢幕上已點擊「允許 USB 偵錯」"
-        )
+
+
+def check_device(adb: str) -> str | None:
+    run_adb(adb, ["start-server"])
+    devices = get_connected_devices(adb)
+    while not devices:
+        print("\n[!] ADB 尚未偵測到已連線且已授權的 Android 手機。")
+        print("請確認 USB 資料線已連接、手機已解鎖並開啟 USB 偵錯；若手機出現授權提示，請按「允許」。")
+        while True:
+            choice = input("完成後輸入 r 重新偵測；輸入 q 結束程式：").strip().lower()
+            if choice == "r":
+                run_adb(adb, ["start-server"])
+                devices = get_connected_devices(adb)
+                break
+            if choice == "q":
+                print("已取消，程式未進行掃描或刪除。")
+                return None
+            print("輸入無效，請輸入 r 或 q。")
     if len(devices) == 1:
         return devices[0]
 
@@ -159,14 +172,7 @@ def check_device(adb: str) -> str:
 
 
 def device_is_connected(adb: str, device_id: str) -> bool:
-    res = run_adb(adb, ["devices"])
-    if res.returncode != 0:
-        error = res.stderr.strip() or f"adb devices exited with status {res.returncode}"
-        raise RuntimeError(f"無法檢查 ADB 裝置連線：{error}")
-    return any(
-        len(parts := line.split()) >= 2 and parts[0] == device_id and parts[1] == "device"
-        for line in res.stdout.splitlines()
-    )
+    return device_id in get_connected_devices(adb)
 
 
 def wait_for_device(adb: str, device_id: str) -> bool:
@@ -263,6 +269,13 @@ def show_progress(label: str, current: int, total: int):
     sys.stdout.flush()
 
 
+def format_elapsed_time(seconds: float) -> str:
+    total_seconds = max(0, int(seconds))
+    hours, remainder = divmod(total_seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
 def delete_phone_image(adb: str, device_id: str, phone_path: str) -> tuple[bool, str | None]:
     if not phone_path.startswith("/"):
         return False, f"拒絕刪除非絕對 Android 路徑：{phone_path}"
@@ -341,7 +354,7 @@ def open_folder_gui(folder: Path):
         subprocess.run(["xdg-open", str(folder)])
 
 
-def main():
+def run_application():
     print("======================================================")
     print("   長輩圖本地 AI 自動清理工具 (全機 Gallery 版)       ")
     print("======================================================\n")
@@ -351,6 +364,8 @@ def main():
 
     adb = ensure_adb()
     device_id = check_device(adb)
+    if device_id is None:
+        return
     print(f"[✓] 已連接 Android 裝置：{device_id}\n")
 
     print("請選擇掃描範圍：")
@@ -463,6 +478,15 @@ def main():
         print("\n[清理] 正在自動刪除電腦端所有本地暫存資料夾...")
         shutil.rmtree(work_dir, ignore_errors=True)
         print("[✓] 本地暫存資料夾已徹底清空！")
+
+
+def main():
+    started_at = time.monotonic()
+    try:
+        run_application()
+    finally:
+        elapsed = time.monotonic() - started_at
+        print(f"\n[✓] 本次執行總耗時：{format_elapsed_time(elapsed)}")
 
 
 if __name__ == "__main__":

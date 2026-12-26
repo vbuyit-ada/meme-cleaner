@@ -13,6 +13,20 @@ def completed(returncode=0, stdout="", stderr=""):
 
 
 class CleanerTests(unittest.TestCase):
+    def test_elapsed_time_formats_hours_minutes_and_seconds(self):
+        self.assertEqual(cleaner.format_elapsed_time(0), "00:00:00")
+        self.assertEqual(cleaner.format_elapsed_time(3661.9), "01:01:01")
+
+    def test_main_prints_total_elapsed_time_after_run(self):
+        with redirect_stdout(io.StringIO()) as output:
+            with (
+                patch.object(cleaner, "run_application"),
+                patch.object(cleaner.time, "monotonic", side_effect=[10.0, 15.8]),
+            ):
+                cleaner.main()
+
+        self.assertIn("本次執行總耗時：00:00:05", output.getvalue())
+
     def test_progress_bar_shows_fraction_and_completion(self):
         self.assertEqual(
             cleaner.format_progress("Pull", 1, 4),
@@ -91,6 +105,45 @@ class CleanerTests(unittest.TestCase):
                 device_id = cleaner.check_device("adb")
 
         self.assertEqual(device_id, "second")
+
+    def test_check_device_retries_after_no_device_is_detected(self):
+        devices_output = "List of devices attached\nphone-123\tdevice\n"
+        with redirect_stdout(io.StringIO()):
+            with (
+                patch.object(
+                    cleaner,
+                    "run_adb",
+                    side_effect=[
+                        completed(),
+                        completed(stdout="List of devices attached\n"),
+                        completed(),
+                        completed(stdout=devices_output),
+                    ],
+                ) as run,
+                patch("builtins.input", return_value="r"),
+            ):
+                device_id = cleaner.check_device("adb")
+
+        self.assertEqual(device_id, "phone-123")
+        self.assertEqual(run.call_args_list[0].args[1], ["start-server"])
+        self.assertEqual(run.call_args_list[2].args[1], ["start-server"])
+
+    def test_check_device_can_exit_without_scanning_when_no_device_is_detected(self):
+        with redirect_stdout(io.StringIO()):
+            with (
+                patch.object(
+                    cleaner,
+                    "run_adb",
+                    side_effect=[
+                        completed(),
+                        completed(stdout="List of devices attached\n"),
+                    ],
+                ),
+                patch("builtins.input", return_value="q"),
+            ):
+                device_id = cleaner.check_device("adb")
+
+        self.assertIsNone(device_id)
 
     def test_device_is_connected_matches_selected_serial(self):
         devices_output = "List of devices attached\nfirst\tdevice\nsecond\toffline\n"
