@@ -92,6 +92,64 @@ class CleanerTests(unittest.TestCase):
 
         self.assertEqual(device_id, "second")
 
+    def test_device_is_connected_matches_selected_serial(self):
+        devices_output = "List of devices attached\nfirst\tdevice\nsecond\toffline\n"
+        with patch.object(cleaner, "run_adb", return_value=completed(stdout=devices_output)):
+            self.assertTrue(cleaner.device_is_connected("adb", "first"))
+            self.assertFalse(cleaner.device_is_connected("adb", "second"))
+
+    def test_wait_for_device_rechecks_after_user_reconnects(self):
+        devices_output = "List of devices attached\nphone-123\tdevice\n"
+        with redirect_stdout(io.StringIO()):
+            with (
+                patch.object(
+                    cleaner,
+                    "run_adb",
+                    side_effect=[
+                        completed(stdout="List of devices attached\n"),
+                        completed(stdout=devices_output),
+                    ],
+                ),
+                patch("builtins.input", return_value="r"),
+            ):
+                self.assertTrue(cleaner.wait_for_device("adb", "phone-123"))
+
+    def test_delete_phone_images_retries_after_reconnection(self):
+        with redirect_stdout(io.StringIO()):
+            with (
+                patch.object(cleaner, "device_is_connected", side_effect=[True, False, True]),
+                patch.object(
+                    cleaner,
+                    "delete_phone_image",
+                    side_effect=[(False, "device offline"), (True, None)],
+                ) as delete_image,
+                patch("builtins.input", side_effect=["r", "r"]),
+            ):
+                result = cleaner.delete_phone_images(
+                    "adb",
+                    "phone-123",
+                    ["/sdcard/Pictures/image.jpg"],
+                )
+
+        self.assertEqual(result, (1, [], False))
+        self.assertEqual(delete_image.call_count, 2)
+
+    def test_delete_phone_images_can_cancel_before_deleting_when_disconnected(self):
+        with redirect_stdout(io.StringIO()):
+            with (
+                patch.object(cleaner, "device_is_connected", return_value=False),
+                patch.object(cleaner, "delete_phone_image") as delete_image,
+                patch("builtins.input", return_value="q"),
+            ):
+                result = cleaner.delete_phone_images(
+                    "adb",
+                    "phone-123",
+                    ["/sdcard/Pictures/image.jpg"],
+                )
+
+        self.assertEqual(result, (0, [], True))
+        delete_image.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -158,6 +158,29 @@ def check_device(adb: str) -> str:
         print("序號不在清單中，請重新輸入。")
 
 
+def device_is_connected(adb: str, device_id: str) -> bool:
+    res = run_adb(adb, ["devices"])
+    if res.returncode != 0:
+        error = res.stderr.strip() or f"adb devices exited with status {res.returncode}"
+        raise RuntimeError(f"無法檢查 ADB 裝置連線：{error}")
+    return any(
+        len(parts := line.split()) >= 2 and parts[0] == device_id and parts[1] == "device"
+        for line in res.stdout.splitlines()
+    )
+
+
+def wait_for_device(adb: str, device_id: str) -> bool:
+    while not device_is_connected(adb, device_id):
+        print(f"\n[!] ADB 目前未偵測到裝置「{device_id}」。")
+        print("請重新連接手機、解鎖手機並確認已開啟 USB 偵錯；若手機出現授權提示，請按「允許」。")
+        choice = input("完成後輸入 r 重新檢查；輸入 q 取消尚未執行的刪除：").strip().lower()
+        if choice == "q":
+            return False
+        if choice != "r":
+            print("輸入無效，請輸入 r 或 q。")
+    return True
+
+
 def get_all_gallery_images(adb: str, device_id: str, exclude_camera: bool = True) -> list[str]:
     """透過 Android MediaStore 資料庫取得全手機所有相簿圖片的真實路徑。"""
     res = run_adb(adb, [
@@ -265,6 +288,48 @@ def delete_phone_image(adb: str, device_id: str, phone_path: str) -> tuple[bool,
         error = media_store_res.stderr.strip() or f"content delete exited with status {media_store_res.returncode}"
         return True, f"檔案已刪除，但 MediaStore 更新失敗：{error}"
     return True, None
+
+
+def delete_phone_images(
+    adb: str,
+    device_id: str,
+    phone_paths: list[str],
+) -> tuple[int, list[tuple[str, str]], bool]:
+    deleted_count = 0
+    delete_errors = []
+
+    for phone_path in phone_paths:
+        while True:
+            if not wait_for_device(adb, device_id):
+                print("[!] 已取消剩餘刪除作業。")
+                return deleted_count, delete_errors, True
+
+            deleted, error = delete_phone_image(adb, device_id, phone_path)
+            if deleted:
+                deleted_count += 1
+                if error:
+                    delete_errors.append((phone_path, error))
+                break
+
+            print(f"[!] 無法刪除「{phone_path}」：{error}")
+            while True:
+                choice = input(
+                    "輸入 r 重新檢查連線並重試此檔；輸入 s 略過此檔；輸入 q 取消剩餘刪除："
+                ).strip().lower()
+                if choice == "r":
+                    break
+                if choice == "s":
+                    delete_errors.append((phone_path, error or "使用者略過此檔"))
+                    break
+                if choice == "q":
+                    delete_errors.append((phone_path, error or "使用者取消此檔"))
+                    print("[!] 已取消剩餘刪除作業。")
+                    return deleted_count, delete_errors, True
+                print("輸入無效，請輸入 r、s 或 q。")
+            if choice == "s":
+                break
+
+    return deleted_count, delete_errors, False
 
 
 def open_folder_gui(folder: Path):
@@ -380,16 +445,15 @@ def main():
 
         print(f"\n[4/4] 正在透過 ADB 批量刪除手機上的 {len(to_delete_names)} 張長輩圖...")
         target_phone_paths = [file_origin_map[name] for name in to_delete_names if name in file_origin_map]
-        deleted_count = 0
-        delete_errors = []
-        for phone_path in target_phone_paths:
-            deleted, error = delete_phone_image(adb, device_id, phone_path)
-            if deleted:
-                deleted_count += 1
-            if error:
-                delete_errors.append((phone_path, error))
+        deleted_count, delete_errors, deletion_cancelled = delete_phone_images(
+            adb,
+            device_id,
+            target_phone_paths,
+        )
 
         print(f"[✓] 手機端檔案已刪除 {deleted_count} / {len(target_phone_paths)} 張。")
+        if deletion_cancelled:
+            print("[!] 部分檔案可能尚未刪除；如需繼續，請重新執行程式並再次審核。")
         if delete_errors:
             print(f"[!] {len(delete_errors)} 張圖片刪除或媒體庫更新有問題：")
             for phone_path, error in delete_errors[:10]:
