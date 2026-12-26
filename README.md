@@ -1,0 +1,85 @@
+# Local AI Meme Cleaner (跨平台全機長輩圖本地 AI 自動清理工具)
+
+A **100% local, offline, cross-platform** (Windows / macOS / Linux) automation tool designed to clean up accumulated greeting images ("長輩圖" / memes / holiday cards) across your entire Android Gallery via **ADB + RapidOCR**.
+
+一個 **100% 本地離線運行** 的跨平台（Windows / macOS / Linux）自動化工具，專為清理 Android 手機相簿（包含 WhatsApp、WeChat、Telegram、LINE、Download 等全機 Gallery 目錄）中大量囤積的「長輩圖 / 問候圖 / 節日祝福圖」而設計。
+
+---
+
+## ✨ 核心特色 (Key Features)
+
+* **全手機 Gallery 媒體庫掃描 (Full-Gallery MediaStore Scan)**：透過 ADB 直接查詢 Android `MediaStore` 系統資料庫，自動覆蓋全機所有相簿（不再侷限於單一通訊軟體資料夾），並支援一鍵選擇「排除相機自拍 (`DCIM/Camera`)」或「100% 無死角全掃描」。
+* **100% 隱私安全・純本地離線 (100% Offline & Private)**：所有圖片文字辨識均在個人電腦 CPU/ONNX 本地完成，絕不將任何私人照片上傳至雲端。
+* **跨平台一鍵啟動 (Cross-Platform One-Click Launchers)**：
+  * Windows：雙擊 `run.bat` 自動偵測 Python、安裝依賴並啟動。
+  * macOS / Linux：執行 `./run.sh` 自動建立隔離虛擬環境（`.venv`）、安裝依賴並啟動。
+* **零配置自動安裝 ADB (Zero-Config Auto ADB Setup)**：自動偵測本機或系統環境變數中的 `adb`；若未安裝，自動從 Google 官方下載並配置對應作業系統的 `platform-tools`。
+* **多核心並行 OCR 加速 (Multi-Process OCR)**：採用 `RapidOCR` 輕量級引擎搭配多進程並行運算，精準辨識花俏藝術字、繁簡體中文與英文祝福語。
+* **獨立關鍵字庫 (`keywords.txt`)**：內建日常問候、佛語禪意，以及大陸、香港、台灣常見傳統與現代節日關鍵字，支援隨時自訂修改。
+* **人機協作防誤刪與自毀清理 (Human-in-the-Loop & Auto Cleanup)**：篩選完成後自動彈出審核資料夾，確認無誤後才執行雙端高速同步刪除並刷新媒體庫索引（不留破圖），結束後自動徹底銷毀所有本地暫存目錄。
+
+---
+
+## 📁 專案結構 (Project Structure)
+
+```text
+YOUR_REPO_NAME/
+├── run.bat             # Windows 一鍵啟動批次檔
+├── run.sh              # macOS / Linux 一鍵啟動腳本
+├── cleaner.py          # 跨平台主程式（全機 MediaStore 掃描、自動 ADB、多進程 OCR、同步刪除）
+├── keywords.txt        # 獨立關鍵字庫（日常問候、佛語、中港台節日、英文祝福）
+├── requirements.txt    # Python 依賴清單
+├── .gitignore          # Git 忽略清單
+└── README.md           # 專案說明文件
+```
+
+---
+
+## 🚀 快速開始 (Quick Start)
+
+### 1. 準備工作 (Prerequisites)
+* **電腦端**：Windows 10/11、macOS 或 Linux，已安裝 Python 3.10 或以上版本。
+* **手機端**：Android 手機已開啟「開發人員選項 > **USB 偵錯 (USB Debugging)**」，並透過 USB 傳輸線連接電腦（首次連接請在手機螢幕點擊「允許 USB 偵錯」）。
+
+### 2. 下載專案 (Clone Repository)
+```bash
+git clone https://github.com/YOUR_USERNAME/YOUR_REPO_NAME.git
+cd YOUR_REPO_NAME
+```
+
+### 3. 一鍵啟動 (Run)
+
+* **Windows 用戶**：
+  直接雙擊資料夾內的 **`run.bat`** 即可自動完成環境檢查與啟動。
+
+* **macOS / Linux 用戶**：
+  在終端機執行：
+  ```bash
+  chmod +x run.sh
+  ./run.sh
+  ```
+
+---
+
+## 🛠️ 工作流程說明 (How It Works)
+
+1. **選擇掃描範圍 (Select Scope)**：
+   * `模式 1（預設推薦）`：掃描全手機相簿，自動排除相機自拍目錄（`DCIM/Camera`）與系統快取，速度快且精準。
+   * `模式 2`：包含相機在內的全機 100% 無死角掃描。
+2. **讀取媒體庫與拉取 (`Pull`)**：透過 ADB 讀取手機 `MediaStore` 索引並統計各資料夾分佈，安全拉取圖片至系統暫存區（自動以序號前綴防同名覆蓋）。
+3. **本地 AI 掃描 (`OCR`)**：多核心並行辨識圖片文字，比對 `keywords.txt` 中的祝福與節日詞彙。
+4. **人工覆核 (`Review`)**：自動開啟 `REVIEW_TO_DELETE` 資料夾（建議切換為「大圖示」檢視）。若發現誤抓的正常照片，只需將其**移出或從該資料夾刪除**即可保留。
+5. **雙端刪除與自毀清理 (`Clean`)**：在終端機輸入 `y` 確認後，透過 `xargs` 批量刪除手機端對應檔案、發送媒體庫刷新廣播（避免相簿殘留空白佔位圖），並自動徹底移除電腦上的所有暫存資料夾。
+
+---
+
+## 📝 自訂關鍵字 (Customizing Keywords)
+
+直接編輯 **`keywords.txt`** 即可新增或移除過濾詞（每行一個關鍵字，以 `#` 開頭為註解，自動忽略大小寫）：
+
+```text
+# 新增自訂關鍵字
+早安
+中秋節
+Merry Christmas
+```

@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+
+# 自動下載的 ADB 工具與暫存
+platform-tools/
+platform-tools.zip
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
