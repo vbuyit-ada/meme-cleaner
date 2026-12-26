@@ -1,5 +1,11 @@
 # Local AI Meme Cleaner (跨平台全機長輩圖本地 AI 自動清理工具)
 
+![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![OCR Engine](https://img.shields.io/badge/OCR-RapidOCR%20%2B%20ONNXRuntime-00A98F)
+![Privacy](https://img.shields.io/badge/Privacy-100%25%20Local-success)
+![License](https://img.shields.io/github/license/vbuyit-ada/meme-cleaner)
+
 A **100% local, offline, cross-platform** (Windows / macOS / Linux) automation tool designed to clean up accumulated greeting images ("長輩圖" / memes / holiday cards) across your entire Android Gallery via **ADB + RapidOCR**.
 
 一個 **100% 本地離線運行** 的跨平台（Windows / macOS / Linux）自動化工具，專為清理 Android 手機相簿（包含 WhatsApp、WeChat、Telegram、LINE、Download 等全機 Gallery 目錄）中大量囤積的「長輩圖 / 問候圖 / 節日祝福圖」而設計。
@@ -72,6 +78,49 @@ cd meme-cleaner
 3. **本地 AI 掃描 (`OCR`)**：多核心並行辨識圖片文字，比對 `keywords.txt` 中的祝福與節日詞彙；顯示掃描進度，辨識失敗的圖片會列出錯誤，不會被當成命中。
 4. **人工覆核 (`Review`)**：自動開啟 `REVIEW_TO_DELETE` 資料夾（建議切換為「大圖示」檢視）。若發現誤抓的正常照片，只需將其**移出或從該資料夾刪除**即可保留。
 5. **雙端刪除與自毀清理 (`Clean`)**：在終端機輸入 `y` 確認後，程式會先確認原選取裝置仍連線，並在刪除每個檔案前再次檢查。若 ADB 中斷，請依提示重新連接並解鎖手機、確認 USB 偵錯已開啟，若出現授權提示請按「允許」，再輸入 `r` 重試；也可輸入 `q` 取消剩餘刪除。單一檔案刪除失敗時可輸入 `r` 重試、`s` 略過或 `q` 取消。程式會逐一刪除手機端對應檔案並移除 MediaStore 索引、顯示錯誤項目，最後自動移除電腦上的暫存資料夾。
+
+## 🔄 系統架構與運作流程 (Architecture & Workflow)
+
+```mermaid
+flowchart TD
+    A["📱 Android 手機 USB 連線"] --> B{"偵測 ADB 與裝置"}
+    B -- 未安裝 ADB --> B1["自動下載官方 Platform-Tools"] --> B
+    B -- 多台裝置 --> B2["輸入指定裝置序號"] --> C
+    B -- 單台裝置 --> C["選擇掃描範圍"]
+
+    C --> C1["模式 1：全機相簿（排除 DCIM/Camera）"]
+    C --> C2["模式 2：全機 100% 無死角掃描"]
+    C1 --> D["查詢 Android MediaStore 索引"]
+    C2 --> D
+
+    D --> E["ADB Pull 拉取圖片至本地暫存區"]
+    E --> F["多核心 RapidOCR 本地辨識<br/>比對 keywords.txt 關鍵字"]
+
+    F -- 命中關鍵字 --> G["移入 REVIEW_TO_DELETE 審核資料夾"]
+    F -- 未命中 --> H["不列入審核；手機原圖保持不動"]
+    G --> I{"掃描完成後有命中圖片？"}
+    H --> I
+
+    I -- 否 --> Z["🧹 刪除本地暫存資料夾"]
+    I -- 是 --> J["👀 開啟資料夾供人工覆核"]
+    J --> K{"終端機輸入 y 確認刪除？"}
+
+    K -- 否 --> Z
+    K -- 是 --> L["檢查原選取裝置並逐一刪除手機原圖、更新 MediaStore"]
+    L -- 全部處理完成 --> Z
+    L -- 刪除失敗 --> M["提示選擇：[r] 重試 / [s] 略過 / [q] 取消"]
+    M -- r --> L
+    M -- s --> N["略過此檔，繼續下一檔"]
+    N --> L
+    M -- q --> Z
+
+    style A fill:#e1f5fe,stroke:#0288d1
+    style F fill:#e8f5e9,stroke:#388e3c
+    style J fill:#fff3e0,stroke:#f57c00
+    style L fill:#ffebee,stroke:#d32f2f
+    style Z fill:#f3e5f5,stroke:#7b1fa2
+```
+
 
 ## 🧪 開發者測試 (Developer Tests)
 
