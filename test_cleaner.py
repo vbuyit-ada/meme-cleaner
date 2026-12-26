@@ -1,5 +1,6 @@
 import io
 import subprocess
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -56,6 +57,83 @@ class CleanerTests(unittest.TestCase):
         self.assertEqual(images, [phone_path])
         self.assertEqual(run.call_args.kwargs["device_id"], "device-123")
 
+    def test_pull_batches_by_parent_and_preserves_unique_local_names(self):
+        phone_images = [
+            "/storage/a/duplicate.jpg",
+            "/storage/b/duplicate.jpg",
+            "/storage/a/second image.png",
+        ]
+
+        def fake_run_adb(adb, args, device_id=None):
+            staging_dir = Path(args[-1])
+            for remote_path in args[1:-1]:
+                (staging_dir / remote_path.rsplit("/", 1)[-1]).write_bytes(b"image")
+            return completed()
+
+        with tempfile.TemporaryDirectory() as temp_dir, redirect_stdout(io.StringIO()):
+            with patch.object(cleaner, "run_adb", side_effect=fake_run_adb) as run:
+                file_origin_map, errors = cleaner.pull_phone_images(
+                    "adb",
+                    "device-123",
+                    phone_images,
+                    Path(temp_dir),
+                )
+
+            self.assertEqual(
+                set(file_origin_map),
+                {
+                    "00001_a__duplicate.jpg",
+                    "00002_b__duplicate.jpg",
+                    "00003_a__second image.png",
+                },
+            )
+            self.assertEqual(set(file_origin_map.values()), set(phone_images))
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(errors, [])
+
+    def test_pull_falls_back_to_individual_files_when_batch_fails(self):
+        phone_images = ["/storage/a/one.jpg", "/storage/a/two.jpg"]
+
+        def fake_run_adb(adb, args, device_id=None):
+            if len(args) > 3:
+                return completed(returncode=1, stderr="batch unavailable")
+            Path(args[-1]).write_bytes(b"image")
+            return completed()
+
+        with tempfile.TemporaryDirectory() as temp_dir, redirect_stdout(io.StringIO()):
+            with patch.object(cleaner, "run_adb", side_effect=fake_run_adb) as run:
+                file_origin_map, errors = cleaner.pull_phone_images(
+                    "adb",
+                    "device-123",
+                    phone_images,
+                    Path(temp_dir),
+                )
+
+        self.assertEqual(len(file_origin_map), 2)
+        self.assertEqual(errors, [])
+        self.assertEqual(run.call_count, 3)
+
+    def test_pull_reports_files_that_fail_batch_and_individual_transfer(self):
+        phone_path = "/storage/a/one.jpg"
+        with tempfile.TemporaryDirectory() as temp_dir, redirect_stdout(io.StringIO()):
+            with patch.object(
+                cleaner,
+                "run_adb",
+                side_effect=[
+                    completed(returncode=1, stderr="batch failed"),
+                    completed(returncode=1, stderr="device offline"),
+                ],
+            ):
+                file_origin_map, errors = cleaner.pull_phone_images(
+                    "adb",
+                    "device-123",
+                    [phone_path],
+                    Path(temp_dir),
+                )
+
+        self.assertEqual(file_origin_map, {})
+        self.assertEqual(errors, [(phone_path, "device offline")])
+
     def test_delete_quotes_paths_and_updates_selected_device_media_store(self):
         phone_path = "/storage/emulated/0/Pictures/O'Brien/a image.jpg"
         with patch.object(cleaner, "run_adb", side_effect=[completed(), completed()]) as run:
@@ -88,6 +166,30 @@ class CleanerTests(unittest.TestCase):
         self.assertTrue(deleted)
         self.assertIn("MediaStore 更新失敗", error)
         self.assertIn("permission denied", error)
+
+    def test_delete_batch_quotes_paths_and_deletes_media_store_rows(self):
+        phone_paths = [
+            "/sdcard/Pictures/O'Brien/a image.jpg",
+            "/sdcard/Pictures/second.jpg",
+        ]
+        with patch.object(cleaner, "run_adb", side_effect=[completed(), completed()]) as run:
+            deleted, error = cleaner.delete_phone_image_batch("adb", "device-123", phone_paths)
+
+        where = "_data IN ('/sdcard/Pictures/O''Brien/a image.jpg', '/sdcard/Pictures/second.jpg')"
+        expected_media_command = (
+            "content delete --uri 'content://media/external/images/media' "
+            f"--where {cleaner.shell_quote(where)}"
+        )
+        expected_remove_command = "rm -f " + " ".join(cleaner.shell_quote(path) for path in phone_paths)
+        self.assertTrue(deleted)
+        self.assertIsNone(error)
+        self.assertEqual(
+            run.call_args_list,
+            [
+                call("adb", ["shell", expected_media_command], device_id="device-123"),
+                call("adb", ["shell", expected_remove_command], device_id="device-123"),
+            ],
+        )
 
     def test_ocr_failure_is_returned_for_reporting(self):
         image = Path("image.jpg")
@@ -177,7 +279,8 @@ class CleanerTests(unittest.TestCase):
     def test_delete_phone_images_retries_after_reconnection(self):
         with redirect_stdout(io.StringIO()):
             with (
-                patch.object(cleaner, "device_is_connected", side_effect=[True, False, True]),
+                patch.object(cleaner, "device_is_connected", side_effect=[True, False, True, True]),
+                patch.object(cleaner, "delete_phone_image_batch", return_value=(False, "batch failed")),
                 patch.object(
                     cleaner,
                     "delete_phone_image",
@@ -194,10 +297,29 @@ class CleanerTests(unittest.TestCase):
         self.assertEqual(result, (1, [], False))
         self.assertEqual(delete_image.call_count, 2)
 
+    def test_delete_phone_images_uses_small_batches_when_available(self):
+        phone_paths = [f"/sdcard/Pictures/{index}.jpg" for index in range(26)]
+        with redirect_stdout(io.StringIO()):
+            with (
+                patch.object(cleaner, "device_is_connected", return_value=True),
+                patch.object(
+                    cleaner,
+                    "delete_phone_image_batch",
+                    side_effect=[(True, None), (True, None)],
+                ) as delete_batch,
+                patch.object(cleaner, "delete_phone_image") as delete_image,
+            ):
+                result = cleaner.delete_phone_images("adb", "phone-123", phone_paths)
+
+        self.assertEqual(result, (26, [], False))
+        self.assertEqual([len(call.args[2]) for call in delete_batch.call_args_list], [25, 1])
+        delete_image.assert_not_called()
+
     def test_delete_phone_images_can_cancel_before_deleting_when_disconnected(self):
         with redirect_stdout(io.StringIO()):
             with (
                 patch.object(cleaner, "device_is_connected", return_value=False),
+                patch.object(cleaner, "delete_phone_image_batch") as delete_batch,
                 patch.object(cleaner, "delete_phone_image") as delete_image,
                 patch("builtins.input", return_value="q"),
             ):
@@ -208,6 +330,7 @@ class CleanerTests(unittest.TestCase):
                 )
 
         self.assertEqual(result, (0, [], True))
+        delete_batch.assert_not_called()
         delete_image.assert_not_called()
 
 

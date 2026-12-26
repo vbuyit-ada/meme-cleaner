@@ -58,6 +58,8 @@ EXCLUDE_PATH_KEYWORDS = [
 
 IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.webp'}
 MAX_OCR_WORKERS = 4
+ADB_PULL_BATCH_SIZE = 50
+ADB_DELETE_BATCH_SIZE = 25
 # ===========================================
 
 
@@ -275,6 +277,67 @@ def show_progress(label: str, current: int, total: int):
     sys.stdout.flush()
 
 
+def pull_phone_images(
+    adb: str,
+    device_id: str,
+    phone_images: list[str],
+    pull_dir: Path,
+) -> tuple[dict[str, str], list[tuple[str, str]]]:
+    paths_by_parent: dict[str, list[tuple[int, str]]] = {}
+    for index, phone_path in enumerate(phone_images, 1):
+        parent = str(PurePosixPath(phone_path).parent)
+        paths_by_parent.setdefault(parent, []).append((index, phone_path))
+
+    file_origin_map = {}
+    pull_errors = []
+    processed_count = 0
+    batch_number = 0
+
+    for entries in paths_by_parent.values():
+        for offset in range(0, len(entries), ADB_PULL_BATCH_SIZE):
+            batch = entries[offset:offset + ADB_PULL_BATCH_SIZE]
+            batch_number += 1
+            staging_dir = pull_dir / f".adb_pull_batch_{batch_number:05d}"
+            staging_dir.mkdir()
+            remote_paths = [phone_path for _, phone_path in batch]
+            batch_result = run_adb(
+                adb,
+                ["pull", *remote_paths, str(staging_dir)],
+                device_id=device_id,
+            )
+
+            for index, phone_path in batch:
+                path_obj = PurePosixPath(phone_path)
+                unique_name = f"{index:05d}_{path_obj.parent.name}__{path_obj.name}"
+                local_file = pull_dir / unique_name
+                staged_file = staging_dir / path_obj.name
+
+                if batch_result.returncode == 0 and staged_file.is_file():
+                    shutil.move(str(staged_file), str(local_file))
+                    file_origin_map[unique_name] = phone_path
+                else:
+                    res = run_adb(adb, ["pull", phone_path, str(local_file)], device_id=device_id)
+                    if res.returncode == 0 and local_file.is_file():
+                        file_origin_map[unique_name] = phone_path
+                    else:
+                        if local_file.exists():
+                            local_file.unlink()
+                        error = res.stderr.strip() or res.stdout.strip()
+                        if not error:
+                            if res.returncode != 0:
+                                error = f"adb pull exited with status {res.returncode}"
+                            else:
+                                error = "adb pull did not create the expected local file"
+                        pull_errors.append((phone_path, error))
+
+                processed_count += 1
+                show_progress("[2/4] Pull", processed_count, len(phone_images))
+
+            shutil.rmtree(staging_dir, ignore_errors=True)
+
+    return file_origin_map, pull_errors
+
+
 def format_elapsed_time(seconds: float) -> str:
     total_seconds = max(0, int(seconds))
     hours, remainder = divmod(total_seconds, 3600)
@@ -309,6 +372,45 @@ def delete_phone_image(adb: str, device_id: str, phone_path: str) -> tuple[bool,
     return True, None
 
 
+def delete_phone_image_batch(
+    adb: str,
+    device_id: str,
+    phone_paths: list[str],
+) -> tuple[bool, str | None]:
+    if not phone_paths:
+        return True, None
+    if any(not phone_path.startswith("/") for phone_path in phone_paths):
+        return False, "拒絕批次刪除非絕對 Android 路徑。"
+
+    media_store_paths = ", ".join(
+        "'" + phone_path.replace("'", "''") + "'"
+        for phone_path in phone_paths
+    )
+    media_store_where = f"_data IN ({media_store_paths})"
+    media_store_command = (
+        "content delete --uri "
+        + shell_quote("content://media/external/images/media")
+        + " --where "
+        + shell_quote(media_store_where)
+    )
+    media_store_res = run_adb(adb, ["shell", media_store_command], device_id=device_id)
+
+    remove_command = "rm -f " + " ".join(shell_quote(phone_path) for phone_path in phone_paths)
+    remove_res = run_adb(adb, ["shell", remove_command], device_id=device_id)
+    if remove_res.returncode == 0 and media_store_res.returncode == 0:
+        return True, None
+
+    errors = []
+    if remove_res.returncode != 0:
+        errors.append(remove_res.stderr.strip() or f"rm exited with status {remove_res.returncode}")
+    if media_store_res.returncode != 0:
+        errors.append(
+            media_store_res.stderr.strip()
+            or f"content delete exited with status {media_store_res.returncode}"
+        )
+    return False, "; ".join(errors)
+
+
 def delete_phone_images(
     adb: str,
     device_id: str,
@@ -316,37 +418,59 @@ def delete_phone_images(
 ) -> tuple[int, list[tuple[str, str]], bool]:
     deleted_count = 0
     delete_errors = []
+    processed_count = 0
 
-    for phone_path in phone_paths:
-        while True:
-            if not wait_for_device(adb, device_id):
-                print("[!] 已取消剩餘刪除作業。")
-                return deleted_count, delete_errors, True
+    for offset in range(0, len(phone_paths), ADB_DELETE_BATCH_SIZE):
+        batch = phone_paths[offset:offset + ADB_DELETE_BATCH_SIZE]
+        if not wait_for_device(adb, device_id):
+            print("[!] 已取消剩餘刪除作業。")
+            return deleted_count, delete_errors, True
 
-            deleted, error = delete_phone_image(adb, device_id, phone_path)
-            if deleted:
-                deleted_count += 1
-                if error:
-                    delete_errors.append((phone_path, error))
-                break
+        batch_deleted, batch_error = delete_phone_image_batch(adb, device_id, batch)
+        if batch_deleted:
+            deleted_count += len(batch)
+            processed_count += len(batch)
+            show_progress("[4/4] Delete", processed_count, len(phone_paths))
+            continue
 
-            print(f"[!] 無法刪除「{phone_path}」：{error}")
+        print(f"\n[!] 批次刪除未成功，改為逐張處理：{batch_error}")
+        for phone_path in batch:
             while True:
-                choice = input(
-                    "輸入 r 重新檢查連線並重試此檔；輸入 s 略過此檔；輸入 q 取消剩餘刪除："
-                ).strip().lower()
-                if choice == "r":
-                    break
-                if choice == "s":
-                    delete_errors.append((phone_path, error or "使用者略過此檔"))
-                    break
-                if choice == "q":
-                    delete_errors.append((phone_path, error or "使用者取消此檔"))
-                    print("[!] 已取消剩餘刪除作業。")
+                if not wait_for_device(adb, device_id):
+                    print("\n[!] 已取消剩餘刪除作業。")
                     return deleted_count, delete_errors, True
-                print("輸入無效，請輸入 r、s 或 q。")
-            if choice == "s":
-                break
+
+                deleted, error = delete_phone_image(adb, device_id, phone_path)
+                if deleted:
+                    deleted_count += 1
+                    if error:
+                        delete_errors.append((phone_path, error))
+                    processed_count += 1
+                    show_progress("[4/4] Delete", processed_count, len(phone_paths))
+                    break
+
+                print(f"\n[!] 無法刪除「{phone_path}」：{error}")
+                while True:
+                    choice = input(
+                        "輸入 r 重新檢查連線並重試此檔；輸入 s 略過此檔；輸入 q 取消剩餘刪除："
+                    ).strip().lower()
+                    if choice == "r":
+                        break
+                    if choice == "s":
+                        delete_errors.append((phone_path, error or "使用者略過此檔"))
+                        processed_count += 1
+                        show_progress("[4/4] Delete", processed_count, len(phone_paths))
+                        break
+                    if choice == "q":
+                        delete_errors.append((phone_path, error or "使用者取消此檔"))
+                        print("[!] 已取消剩餘刪除作業。")
+                        return deleted_count, delete_errors, True
+                    print("輸入無效，請輸入 r、s 或 q。")
+                if choice == "s":
+                    break
+
+    if phone_paths:
+        print()
 
     return deleted_count, delete_errors, False
 
@@ -402,23 +526,18 @@ def run_application():
     pull_dir.mkdir()
     review_dir.mkdir()
 
-    file_origin_map: dict[str, str] = {}
-
     try:
         print(f"\n[2/4] 正在透過 ADB 將 {total} 張圖片拉取至本地暫存區（請勿拔除 USB）...")
-        for idx, p_path in enumerate(phone_images, 1):
-            p_obj = PurePosixPath(p_path)
-            unique_name = f"{idx:05d}_{p_obj.parent.name}__{p_obj.name}"
-            local_file = pull_dir / unique_name
-            res = run_adb(adb, ["pull", p_path, str(local_file)], device_id=device_id)
-            if res.returncode == 0 and local_file.exists():
-                file_origin_map[unique_name] = p_path
-            show_progress("[2/4] Pull", idx, total)
+        file_origin_map, pull_errors = pull_phone_images(adb, device_id, phone_images, pull_dir)
         print()
 
         pulled_files = list(pull_dir.iterdir())
         workers = get_ocr_worker_count()
-        print(f"[✓] 成功拉取 {len(pulled_files)} 張圖片，啟動 {workers} 個本地 OCR 工作程序...")
+        print(f"[✓] 成功拉取 {len(file_origin_map)} 張圖片，啟動 {workers} 個本地 OCR 工作程序...")
+        if pull_errors:
+            print(f"[!] {len(pull_errors)} 張圖片拉取失敗，未納入 OCR。前 10 筆錯誤：")
+            for phone_path, error in pull_errors[:10]:
+                print(f"    - {phone_path}: {error}")
 
         matched = 0
         ocr_errors: list[tuple[str, str]] = []
