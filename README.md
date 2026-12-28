@@ -156,3 +156,9 @@ python -m unittest discover -v
 中秋節
 Merry Christmas
 ```
+
+---
+
+## 🙏 Acknowledgements
+
+Special thanks to **Microsoft Copilot** and **Google Gemini** for their assistance and inspiration during the development of this project. Their support helped with ideas, implementation, and refinement along the way — thank you both!
